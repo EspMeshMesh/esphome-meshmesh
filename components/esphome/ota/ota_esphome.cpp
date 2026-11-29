@@ -49,6 +49,7 @@
 // 4) yield_and_feed_watchdog_(): call meshmesh->loop() + longer ESP8266 delay
 // 5) ota_esphome.h: ESPHOME_OTA_UDP / ESPHOME_OTA_UDP_LWIP undefined (2026.11+
 //    UDP data phase cannot cross the mesh; ota_esphome_udp.cpp compiles empty)
+// 6) handle_data_: ignore setblocking(true) failure (MeshMesh sockets are non-blocking)
 // =============================================================================
 
 namespace esphome {
@@ -547,10 +548,17 @@ void ESPHomeOTAComponent::handle_data_() {
   tv.tv_usec = 0;
   this->client_->setsockopt(SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   this->client_->setsockopt(SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#ifdef USE_MESH_MESH
+  // MESHMESH: MeshMesh sockets are always non-blocking and setblocking(true)
+  // returns -1 (upstream checks it since 2026.10). The blocking paths pump the
+  // mesh on EWOULDBLOCK instead, like the raw TCP no-op, so ignore the result.
+  this->client_->setblocking(true);
+#else
   if (this->client_->setblocking(true) != 0) {
     this->log_socket_error_(LOG_STR("blocking"));
     goto error;  // NOLINT(cppcoreguidelines-avoid-goto)
   }
+#endif
 
   // Acknowledge auth OK - 1 byte
   this->data_write_byte_(ota::OTA_RESPONSE_AUTH_OK);
