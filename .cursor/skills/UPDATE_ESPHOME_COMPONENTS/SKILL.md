@@ -62,8 +62,14 @@ When re-applying patches after copying upstream `esphome/components/esphome/ota/
   `MeshMeshSocketImpl` in the MeshMesh branch.
 - socket.cpp (2026.11+): `join_multicast_group()` returns false (EOPNOTSUPP) on
   `USE_SOCKET_IMPL_MESHMESH_ESP8266` (no ip_mreq in ESP8266 lwIP).
-- esphome/ota (2026.11+): `ota_esphome.h` undefines `ESPHOME_OTA_UDP` /
-  `ESPHOME_OTA_UDP_LWIP` under `USE_MESH_MESH` (UDP data phase cannot cross the mesh).
+- esphome/ota (2026.11+, ESPMeshMesh 1.8.0+): `ota_esphome.h` keeps `ESPHOME_OTA_UDP`
+  and undefines `ESPHOME_OTA_UDP_LWIP` under `USE_MESH_MESH`, so the UDP data phase
+  runs the socket-polling path on a MeshMesh datagram socket (mesh port 0xA7,
+  relayed by meshmeshgo >= 1.6 over multipath). Re-apply every `MESHMESH:` patch in
+  `ota_esphome_udp.cpp` (heap receive slot + accept by token in `udp_poll_`, bind 0xA7
+  in `udp_open_`, mesh pump in `udp_start_`, 1232 B datagram, IPv4-only ack address,
+  `IPPROTO_UDP` → 0) and in `ota_esphome.h` (`UDP_WINDOW` 2 on ESP8266,
+  `UdpLink::spare`); the list is at the top of `ota_esphome.cpp`.
 - ESP8266 native `arduino` toolchain (default since 2026.10) rejects the registry
   Nanopb manifest (`srcDir: ""`); `components/meshmesh/__init__.py` lib_ignores it
   and uses `libraries/nanopb-runtime` on that toolchain only.
