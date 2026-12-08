@@ -115,7 +115,12 @@ int MeshMeshSocketImpl::getpeername(struct sockaddr *addr, socklen_t *addrlen) {
   addr_in->sin_len = sizeof(sockaddr_in);
   addr_in->sin_family = AF_INET;
   addr_in->sin_port = 0;
-  addr_in->sin_addr.s_addr = htons(socket->getTargetAddress());
+  // MESHMESH: the peer is a 24-bit mesh node id, exposed as virtual IPv4
+  // 127.(id>>16).(id>>8).(id&0xFF) (same mapping as meshmeshgo FmtNodeIdHass).
+  // esphome_inet_ntop4 (socket.cpp) prints s_addr from bit 31 down, so build the
+  // value in that order; htons() truncated the 32-bit id to 16 bits.
+  const uint32_t id = socket->getTargetAddress();
+  addr_in->sin_addr.s_addr = 0x7F000000u | (id & 0x00FFFFFFu);
   return 0;
 }
 
