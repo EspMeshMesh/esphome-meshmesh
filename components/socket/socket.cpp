@@ -62,7 +62,10 @@ static inline const char *esphome_inet_ntop4(const void *addr, char *buf, size_t
 }
 #elif defined(USE_SOCKET_IMPL_MESHMESH_ESP8266) || defined(USE_SOCKET_IMPL_MESHMESH_ESP32)
 static inline const char *esphome_inet_ntop4(const void *addr, char *buf, size_t size) {
-  if (size < 24) {
+  // "255.255.255.255" needs 16 bytes incl. NUL. format_sockaddr_to passes a
+  // SOCKADDR_STR_LEN (16 on IPv4) buffer, so a 24-byte minimum made every
+  // peer-address log (e.g. esphome.ota "Starting handshake from ...") empty.
+  if (size < 16) {
     errno = EINVAL;
     return nullptr;
   }
