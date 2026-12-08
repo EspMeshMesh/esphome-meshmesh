@@ -68,7 +68,12 @@ struct UdpLock {
 };
 struct OtaUdpDatagram {
   uint16_t len;
+#ifdef USE_MESH_MESH
+  // MESHMESH: the largest espota2 datagram (UDP_HEADER_SIZE + UDP_MAX_PAYLOAD 1223), the mesh MTU
+  uint8_t data[1232];
+#else
   uint8_t data[1500];
+#endif
 };
 static uint16_t slot_len(OtaUdpDatagram *p) { return p->len; }
 static uint16_t slot_copy(OtaUdpDatagram *p, void *dst, uint16_t len, uint16_t offset) {
@@ -89,6 +94,11 @@ void ESPHomeOTAComponent::UdpLink::release() {
   this->pcb = nullptr;
 #else
   this->sock = nullptr;
+#endif
+#ifdef USE_MESH_MESH
+  // MESHMESH: free the unused receive buffer
+  delete this->spare;  // NOLINT(cppcoreguidelines-owning-memory)
+  this->spare = nullptr;
 #endif
   for (auto &p : this->queue) {
     if (p != nullptr)
@@ -125,11 +135,16 @@ void ESPHomeOTAComponent::udp_send_ack(UdpLink &link, uint16_t prompted_by) {
   pbuf_free(p);
 #else
   struct sockaddr_storage to = link.peer;
+#ifdef USE_MESH_MESH
+  // MESHMESH: MeshMesh sockets are IPv4-only (AF_INET6 is not even declared on the ESP8266)
+  reinterpret_cast<sockaddr_in *>(&to)->sin_port = htons(link.peer_port);
+#else
   if (to.ss_family == AF_INET6) {
     reinterpret_cast<sockaddr_in6 *>(&to)->sin6_port = htons(link.peer_port);
   } else {
     reinterpret_cast<sockaddr_in *>(&to)->sin_port = htons(link.peer_port);
   }
+#endif
   link.sock->sendto(ack, len, 0, reinterpret_cast<const struct sockaddr *>(&to), link.peer_len);
 #endif
 }
@@ -176,6 +191,7 @@ void ESPHomeOTAComponent::udp_recv_cb(void *arg, struct udp_pcb * /*pcb*/, struc
   udp_on_datagram(link, p, port);
 }
 #else
+#ifndef USE_MESH_MESH  // MESHMESH: datagrams are accepted by token (see udp_poll_)
 static bool same_ip(const struct sockaddr_storage &a, const struct sockaddr_storage &b) {
   uint32_t ipv4_a, ipv4_b;
   const bool v4_a = socket::sockaddr_to_ipv4(reinterpret_cast<const struct sockaddr *>(&a), &ipv4_a);
@@ -186,9 +202,37 @@ static bool same_ip(const struct sockaddr_storage &a, const struct sockaddr_stor
          memcmp(&reinterpret_cast<const sockaddr_in6 *>(&a)->sin6_addr,
                 &reinterpret_cast<const sockaddr_in6 *>(&b)->sin6_addr, sizeof(in6_addr)) == 0;
 }
+#endif
 
 void ESPHomeOTAComponent::udp_poll_() {
   UdpLink &link = *this->udp_;
+#ifdef USE_MESH_MESH
+  // MESHMESH: receive straight into a heap slot (no 1.5 KB buffer on the ESP8266 4 KB cont stack).
+  // The TCP peer is the connectpath previous hop, not the coordinator the datagrams come from,
+  // so accept by token instead of by IP, and answer the source of the latest valid datagram
+  // (the socket keeps its reversed mesh path), which follows route changes.
+  for (;;) {
+    if (link.sock == nullptr)
+      return;
+    if (link.spare == nullptr)
+      link.spare = new OtaUdpDatagram;  // NOLINT(cppcoreguidelines-owning-memory)
+    struct sockaddr_storage from;
+    socklen_t from_len = sizeof(from);
+    const ssize_t len = link.sock->recvfrom(link.spare->data, sizeof(link.spare->data),
+                                            reinterpret_cast<struct sockaddr *>(&from), &from_len);
+    if (len < 0)
+      return;
+    if (static_cast<size_t>(len) < UDP_HEADER_SIZE || memcmp(link.spare->data + 1, link.reply, 4) != 0)
+      continue;  // not this session: reuse the buffer
+    link.peer = from;
+    link.peer_len = from_len;
+    auto *datagram = link.spare;
+    link.spare = nullptr;
+    datagram->len = len;
+    const uint16_t port = ntohs(reinterpret_cast<sockaddr_in *>(&from)->sin_port);
+    udp_on_datagram(link, datagram, port);
+  }
+#else
   for (;;) {
     uint8_t buf[sizeof(OtaUdpDatagram::data)];
     struct sockaddr_storage from;
@@ -205,6 +249,7 @@ void ESPHomeOTAComponent::udp_poll_() {
                                                      : ntohs(reinterpret_cast<sockaddr_in *>(&from)->sin_port);
     udp_on_datagram(link, datagram, port);
   }
+#endif
 }
 #endif
 
@@ -245,10 +290,21 @@ void ESPHomeOTAComponent::udp_open_(UdpLink &link) {
   link.peer = peer;
   link.peer_len = peer_len;
   // Same domain as the listener, so the peer address from getpeername fits
+#ifdef USE_MESH_MESH
+  // MESHMESH: the protocol is ignored by MeshMesh sockets (IPPROTO_UDP is not declared on the ESP8266)
+  link.sock = socket::socket_ip(SOCK_DGRAM, 0);
+#else
   link.sock = socket::socket_ip(SOCK_DGRAM, IPPROTO_UDP);
+#endif
   struct sockaddr_storage local;
+#ifdef USE_MESH_MESH
+  // MESHMESH: mesh datagram ports are 8 bit; espota2 still talks to port_ on meshmeshgo's side
+  const socklen_t local_len = socket::set_sockaddr_any(reinterpret_cast<struct sockaddr *>(&local), sizeof(local),
+                                                       MESHMESH_OTA_UDP_MESH_PORT);
+#else
   const socklen_t local_len =
       socket::set_sockaddr_any(reinterpret_cast<struct sockaddr *>(&local), sizeof(local), this->port_);
+#endif
   if (link.sock == nullptr || local_len == 0 ||
       link.sock->bind(reinterpret_cast<struct sockaddr *>(&local), local_len) != 0 ||
       link.sock->setblocking(false) != 0)
@@ -293,7 +349,12 @@ bool ESPHomeOTAComponent::udp_start_() {
     }
     if (!this->would_block_(errno))
       return false;
+#ifdef USE_MESH_MESH
+    // MESHMESH: the App loop is blocked, pump the mesh or the probe is never received
+    this->yield_and_feed_watchdog_();
+#else
     App.feed_wdt();
+#endif
   }
   return false;
 }

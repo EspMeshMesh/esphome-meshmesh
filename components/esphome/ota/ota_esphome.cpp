@@ -47,8 +47,17 @@
 //      - readall_ loop                       (upstream: App.feed_wdt + delay(0))
 //      - writeall_ successful write          (upstream: App.feed_wdt only)
 // 4) yield_and_feed_watchdog_(): call meshmesh->loop() + longer ESP8266 delay
-// 5) ota_esphome.h: ESPHOME_OTA_UDP / ESPHOME_OTA_UDP_LWIP undefined (2026.11+
-//    UDP data phase cannot cross the mesh; ota_esphome_udp.cpp compiles empty)
+// 5) ota_esphome.h: ESPHOME_OTA_UDP kept, ESPHOME_OTA_UDP_LWIP undefined, so the
+//    2026.11+ UDP data phase uses the socket-polling path over a MeshMesh datagram
+//    socket (mesh port MESHMESH_OTA_UDP_MESH_PORT 0xA7, relayed by meshmeshgo >= 1.6
+//    over multipath). Also in ota_esphome.h: UDP_WINDOW 2 on ESP8266, UdpLink::spare.
+//    ota_esphome_udp.cpp (all "MESHMESH:"):
+//      - OtaUdpDatagram::data 1232 B (mesh MTU) instead of 1500
+//      - UdpLink::release() frees spare
+//      - udp_poll_(): recvfrom into a heap slot (no stack buffer), accept by token
+//        (TCP peer is the connectpath previous hop), peer = latest valid datagram
+//      - udp_open_(): bind MESHMESH_OTA_UDP_MESH_PORT instead of port_
+//      - udp_start_(): yield_and_feed_watchdog_() (mesh pump) instead of App.feed_wdt()
 // 6) handle_data_: ignore setblocking(true) failure (MeshMesh sockets are non-blocking)
 // =============================================================================
 

@@ -34,10 +34,14 @@
 #define ESPHOME_OTA_UDP
 #endif
 #ifdef USE_MESH_MESH
-// MESHMESH: the UDP data phase sends raw lwIP UDP on the Wi-Fi netif, but MeshMesh
-// only tunnels the OTA TCP stream (meshmeshgo virtual IP), so never offer UDP.
-#undef ESPHOME_OTA_UDP
+// MESHMESH: raw lwIP UDP would go out on the Wi-Fi netif, which MeshMesh does not use.
+// Use the socket-polling path (as on the host) over a MeshMesh datagram socket on mesh
+// port MESHMESH_OTA_UDP_MESH_PORT; meshmeshgo relays espota2's datagrams over multipath.
 #undef ESPHOME_OTA_UDP_LWIP
+#ifndef ESPHOME_OTA_UDP
+#define ESPHOME_OTA_UDP
+#endif
+#define MESHMESH_OTA_UDP_MESH_PORT 0xA7  // espmeshmesh MESHMESH_OTA_UDP_PORT, forwarded to serial by the coordinator
 #endif
 
 namespace esphome {
@@ -95,7 +99,12 @@ class ESPHomeOTAComponent final : public ota::OTAComponent {
   // UDP transport for the data phase; wire format in ota_esphome_udp.cpp
   static constexpr size_t UDP_OUT_SIZE = 64;  // our unacked responses: at most three encrypted ones
   // Messages the device keeps unread: like TCP's 4 segment window, so no more memory than TCP holds
+#if defined(USE_MESH_MESH) && defined(USE_ESP8266)
+  // MESHMESH: two 1.2 KB slots on the ESP8266 heap instead of four
+  static constexpr uint8_t UDP_WINDOW = 2;
+#else
   static constexpr uint8_t UDP_WINDOW = 4;
+#endif
 #ifdef ESPHOME_OTA_UDP_LWIP
   using UdpSlot = struct pbuf *;
 #else
@@ -112,6 +121,10 @@ class ESPHomeOTAComponent final : public ota::OTAComponent {
     std::unique_ptr<socket::Socket> sock;
     struct sockaddr_storage peer;  // the TCP peer; its port is replaced by peer_port
     socklen_t peer_len{0};
+#ifdef USE_MESH_MESH
+    // MESHMESH: receive buffer for the next datagram, allocated only when one arrives
+    struct OtaUdpDatagram *spare{nullptr};
+#endif
 #endif
     uint16_t peer_port{0};  // learned from the client's datagrams
     // The session token, our answer to the client: top bit clear, so never an error code; all zero declines
