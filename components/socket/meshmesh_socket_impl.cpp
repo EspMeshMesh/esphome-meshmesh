@@ -71,7 +71,23 @@ int MeshMeshSocketImpl::bind(const struct sockaddr *addr, socklen_t addrlen) {
     return -1;
   }
 
-  return socket->bind(port);
+  if(this->datagram_ && port > MAX_DATAGRAM_PORT) {
+    // MeshMesh datagram ports are 8 bit on the wire: 3232 would be truncated to 160.
+    ESP_LOGE("MeshMeshSocketImpl", "datagram port %u > %u not supported", port, MAX_DATAGRAM_PORT);
+    errno = EINVAL;
+    return -1;
+  }
+
+  int ret = socket->bind(port);
+  if(ret == 0 && this->datagram_) {
+    // Room for several full datagrams (ESPHome OTA UDP: 1232 B each) before the reader drains them
+#ifdef USE_ESP8266
+    socket->setRecvBufferSize(2 * 1300);
+#else
+    socket->setRecvBufferSize(4 * 1300);
+#endif
+  }
+  return ret;
 }
 
 int MeshMeshSocketImpl::close() {
@@ -193,10 +209,54 @@ ssize_t MeshMeshSocketImpl::read(void *buf, size_t len) {
   return received;
 }
 
+// Mesh node id <-> virtual IPv4 127.(id>>16).(id>>8).(id&0xFF), same convention as getpeername()
+static void mesh_to_sockaddr(const espmeshmesh::MeshAddress &from, sockaddr *addr, socklen_t *addr_len) {
+  if(addr == nullptr || addr_len == nullptr || *addr_len < sizeof(sockaddr_in))
+    return;
+  sockaddr_in *addr_in = reinterpret_cast<sockaddr_in *>(addr);
+  memset(addr_in, 0, sizeof(sockaddr_in));
+  addr_in->sin_len = sizeof(sockaddr_in);
+  addr_in->sin_family = AF_INET;
+  addr_in->sin_port = htons(from.port);
+  addr_in->sin_addr.s_addr = 0x7F000000u | (from.address & 0x00FFFFFFu);
+  *addr_len = sizeof(sockaddr_in);
+}
+
 ssize_t MeshMeshSocketImpl::recvfrom(void *buf, size_t len, sockaddr *addr, socklen_t *addr_len) {
-  ESP_LOGE("MeshMeshSocketImpl", "recvfrom not implemented");
-  // TODO: Implement recvfrom
-  return -1;
+  auto socket = getSocket(this->fd_);
+  if(socket == nullptr) {
+    ESP_LOGE("MeshMeshSocketImpl", "Socket %d not found", this->fd_);
+    errno = EBADF;
+    return -1;
+  }
+  if(socket->pendingDatagrams() == 0) {
+    errno = EWOULDBLOCK;
+    return -1;
+  }
+
+  espmeshmesh::MeshAddress from;
+  int16_t rssi = 0;
+  int16_t received;
+  const uint16_t next = socket->sizeOfNextDatagram();
+  if(next > len) {
+    // Like POSIX: a datagram larger than the buffer is truncated, the rest is discarded
+    std::unique_ptr<uint8_t[]> tmp(new uint8_t[next]);
+    received = socket->recvDatagram(tmp.get(), next, from, rssi);
+    if(received > 0) {
+      memcpy(buf, tmp.get(), len);
+      received = len;
+    }
+  } else {
+    received = socket->recvDatagram(reinterpret_cast<uint8_t *>(buf), len, from, rssi);
+  }
+  if(received <= 0) {
+    errno = received == 0 ? EWOULDBLOCK : EIO;
+    return -1;
+  }
+
+  this->last_peer_ = from;
+  mesh_to_sockaddr(from, addr, addr_len);
+  return received;
 }
 
 ssize_t MeshMeshSocketImpl::readv(const struct iovec *iov, int iovcnt) {
@@ -254,9 +314,35 @@ ssize_t MeshMeshSocketImpl::writev(const struct iovec *iov, int iovcnt) {
 }
 
 ssize_t MeshMeshSocketImpl::sendto(const void *buf, size_t len, int flags, const struct sockaddr *to, socklen_t tolen) {
-  ESP_LOGE("MeshMeshSocketImpl", "sendto not implemented");
-  // TODO: Implement sendto
-  return -1;
+  espmeshmesh::MeshSocket *socket = getSocket(this->fd_);
+  if(socket == nullptr) {
+    ESP_LOGE("MeshMeshSocketImpl", "Socket %d not found", this->fd_);
+    errno = EBADF;
+    return -1;
+  }
+  if(to == nullptr || tolen < sizeof(sockaddr_in) || to->sa_family != AF_INET || len > 0xFFFF) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  const sockaddr_in *to_in = reinterpret_cast<const sockaddr_in *>(to);
+  const uint32_t id = to_in->sin_addr.s_addr & 0x00FFFFFFu;
+  uint16_t port = ntohs(to_in->sin_port);
+  if(port == 0 || port > MAX_DATAGRAM_PORT)
+    port = socket->getTargetPort();  // the bound mesh port
+
+  // Answer along the reversed path of the last datagram from that node (multipath),
+  // or straight to it when we never heard from it.
+  espmeshmesh::MeshAddress target = this->last_peer_.address == id ? this->last_peer_ : espmeshmesh::MeshAddress(port, id);
+  target.port = port;
+  target.sourceProtocol = espmeshmesh::MeshAddress::SRC_MULTIPATH;
+
+  auto sent = socket->sendDatagram(reinterpret_cast<const uint8_t *>(buf), len, target);
+  if(sent < 0) {
+    errno = EIO;
+    return -1;
+  }
+  return len;
 }
 
 // Helper to create a socket with optional monitoring
@@ -284,7 +370,9 @@ static std::unique_ptr<MeshMeshSocketImpl> create_socket(int domain, int type, i
   }
 
   int fd = MeshMeshSocketImpl::addSocket(socket);
-  return make_unique<MeshMeshSocketImpl>(fd, loop_monitored);
+  auto impl = make_unique<MeshMeshSocketImpl>(fd, loop_monitored);
+  impl->set_datagram(type == SOCK_DGRAM);
+  return impl;
 }
 
 std::unique_ptr<Socket> socket(int domain, int type, int protocol) {

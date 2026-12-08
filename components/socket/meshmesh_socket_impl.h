@@ -10,6 +10,8 @@
 #include "esphome/core/helpers.h"
 #include "headers.h"
 
+#include <meshaddress.h>
+
 namespace espmeshmesh {
 class MeshSocket;
 }
@@ -58,11 +60,20 @@ class MeshMeshSocketImpl {
 
   int get_fd() const { return this->fd_; }
 
+  /// Datagram sockets: recvfrom/sendto over MeshMesh ports (8 bit on the wire, <= 255)
+  void set_datagram(bool datagram) { this->datagram_ = datagram; }
+
+  /// Max mesh port for datagram sockets (multipath/unicast header port is 8 bit)
+  static constexpr uint16_t MAX_DATAGRAM_PORT = 0xFF;
 
 protected:
   int fd_{-1};
   bool closed_{false};
   bool loop_monitored_{false};
+  bool datagram_{false};
+  // Source of the last datagram received: sendto() to the same node answers along its
+  // reversed repeater path (a sockaddr cannot carry the mesh path).
+  espmeshmesh::MeshAddress last_peer_;
 
 public:
   static espmeshmesh::MeshSocket *getSocket(int fd) { return MeshMeshSocketImpl::sockets_.at(fd); }
