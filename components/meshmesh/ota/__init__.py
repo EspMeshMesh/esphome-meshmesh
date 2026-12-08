@@ -1,3 +1,5 @@
+import logging
+
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_PASSWORD, CONF_VERSION, CONF_PORT
@@ -5,6 +7,8 @@ from esphome.core import coroutine_with_priority
 from esphome.coroutine import CoroPriority
 
 from .. import meshmesh_ns
+
+_LOGGER = logging.getLogger(__name__)
 
 CODEOWNERS = ["@persuader72"]
 DEPENDENCIES = ["meshmesh", "ota"]
@@ -20,6 +24,17 @@ CONFIG_SCHEMA = cv.Schema(
         cv.SplitDefault(CONF_PORT, esp8266=3232, esp32=3232, rp2040=2040, bk72xx=8892, ln882x=8820, rtl87xx=8892, meshmesh=3230): cv.port,
     }
 ).extend(cv.COMPONENT_SCHEMA)
+
+
+def _warn_deprecated(config):
+    _LOGGER.warning(
+        "The 'meshmesh_ota' component is deprecated and will be removed with ESPMeshMesh 1.8.0. "
+        "Use 'ota: platform: esphome' instead (meshmeshgo tunnels the ESPHome OTA protocol over the mesh)."
+    )
+    return config
+
+
+CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, _warn_deprecated)
 
 
 @coroutine_with_priority(CoroPriority.OTA_UPDATES)
