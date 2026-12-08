@@ -1,0 +1,11 @@
+{
+  "name": "nanopb-runtime",
+  "version": "0.4.93",
+  "description": "Nanopb runtime sources (pb.h, pb_common, pb_encode, pb_decode) copied from nanopb/Nanopb 0.4.93. Used by esphome-meshmesh on the ESP8266 native 'arduino' toolchain (ESPHome 2026.10+), whose library builder rejects the upstream Nanopb manifest's empty srcDir.",
+  "license": "Zlib",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcFilter": ["+<*.c>"]
+  }
+}

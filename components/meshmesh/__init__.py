@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 import esphome.codegen as cg
 import esphome.config_validation as cv
@@ -17,6 +18,11 @@ from esphome.coroutine import CoroPriority
 from esphome.components.logger import request_log_listener
 
 _LOGGER = logging.getLogger(__name__)
+
+# Bundled Nanopb runtime for the ESP8266 native toolchain (see libraries/nanopb-runtime/README.md)
+_NANOPB_RUNTIME_PATH = (
+    Path(__file__).resolve().parent.parent.parent / "libraries" / "nanopb-runtime"
+)
 
 CODEOWNERS = ["@persuader72"]
 AUTO_LOAD = ["network", "md5"]
@@ -213,10 +219,21 @@ async def to_code(config):
     #     version="1.6.9",
     #     repository="file://" + _espmeshmesh_path,
     # )
-    cg.add_library("ESPMeshMesh", "1.6.9")  # PlatformIO registry
+    cg.add_library("ESPMeshMesh", "1.7.0")  # PlatformIO registry
     # <-- End of local copy of the espmeshmesh library sections
 
-    # ESPHome 2026.7+ treats repository= as a git URL; use owner/name for registry.
-    cg.add_library("nanopb/Nanopb", "^0.4.91")
+    if CORE.is_esp8266 and not CORE.using_toolchain_platformio:
+        # ESPHome 2026.10+ native ESP8266 'arduino' toolchain rejects the registry
+        # Nanopb manifest ("srcDir": ""). Ignore it (it is also an ESPMeshMesh
+        # dependency) and build the bundled runtime copy instead.
+        cg.add_platformio_option("lib_ignore", ["nanopb/Nanopb"])
+        cg.add_library(
+            name="nanopb-runtime",
+            version=None,
+            repository=_NANOPB_RUNTIME_PATH.as_uri(),
+        )
+    else:
+        # ESPHome 2026.7+ treats repository= as a git URL; use owner/name for registry.
+        cg.add_library("nanopb/Nanopb", "^0.4.91")
 
     await cg.register_component(var, config)

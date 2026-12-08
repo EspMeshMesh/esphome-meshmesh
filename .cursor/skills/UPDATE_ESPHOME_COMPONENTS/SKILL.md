@@ -47,3 +47,25 @@ When re-applying patches after copying upstream `esphome/components/esphome/ota/
    `EWOULDBLOCK`) must call `yield_and_feed_watchdog_()` under MeshMesh, not
    bare `App.feed_wdt()`. Omitting that causes `receiving features response: timed out`.
 4. `yield_and_feed_watchdog_()` itself must call `meshmesh->loop()` (+ ESP8266 `delay(5)`).
+
+## Notes from the 2026.9.0 -> 2026.11.1 migration
+
+- A 3-way merge per file is the fastest way to re-apply MeshMesh deltas:
+  `git merge-file <override> <upstream@old> <upstream@new>` (upstream tags from a
+  local esphome/esphome clone). New upstream files are copied in as-is; only
+  conflicts need hand work. When upstream refactors a function heavily (e.g.
+  esphome/ota in 2026.10), copy the new upstream file and re-apply the
+  `MESHMESH:` patches instead.
+- socket `FILTER_SOURCE_FILES` now uses `filter_source_files_from_defines`;
+  `meshmesh_socket_impl.cpp` is kept with a tuple of both MeshMesh defines.
+- socket.h (2026.11+): `UDPSocket` / `UDPSendSocket` aliases map to
+  `MeshMeshSocketImpl` in the MeshMesh branch.
+- socket.cpp (2026.11+): `join_multicast_group()` returns false (EOPNOTSUPP) on
+  `USE_SOCKET_IMPL_MESHMESH_ESP8266` (no ip_mreq in ESP8266 lwIP).
+- esphome/ota (2026.11+): `ota_esphome.h` undefines `ESPHOME_OTA_UDP` /
+  `ESPHOME_OTA_UDP_LWIP` under `USE_MESH_MESH` (UDP data phase cannot cross the mesh).
+- ESP8266 native `arduino` toolchain (default since 2026.10) rejects the registry
+  Nanopb manifest (`srcDir: ""`); `components/meshmesh/__init__.py` lib_ignores it
+  and uses `libraries/nanopb-runtime` on that toolchain only.
+- `poll_connect()` is not implemented for MeshMesh sockets, so components that
+  need `socket.require_tcp_client_link()` (tcp_uart, uart_tcp, vnc) will not link.
