@@ -219,7 +219,7 @@ async def to_code(config):
     #     version="1.6.9",
     #     repository="file://" + _espmeshmesh_path,
     # )
-    cg.add_library("ESPMeshMesh", "1.7.0")  # PlatformIO registry
+    cg.add_library("ESPMeshMesh", "1.7.1")  # PlatformIO registry
     # <-- End of local copy of the espmeshmesh library sections
 
     if CORE.is_esp8266 and not CORE.using_toolchain_platformio:
